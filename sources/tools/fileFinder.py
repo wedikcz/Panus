@@ -40,6 +40,7 @@ class FileFinder(Tools):
         Reads the content of a file with arbitrary encoding.
         Args:
             file_path (str): The path to the file to read
+            file_type (str): The MIME type of the file
         Returns:
             str: The content of the file in markdown format
         """
@@ -48,25 +49,32 @@ class FileFinder(Tools):
             if mime_type.startswith(('image/', 'video/', 'audio/')):
                 return "can't read file type: image, video, or audio files are not supported."
         content_raw = self.read_file(file_path)
-        if "text" in file_type:
+        # read_file returns an error string on failure, not file content.
+        # Check for error prefix to avoid treating error messages as file content.
+        if isinstance(content_raw, str) and content_raw.startswith("Error reading file:"):
+            return content_raw
+        if file_type and "text" in file_type:
             content = content_raw
-        elif "pdf" in file_type:
+        elif file_type and "pdf" in file_type:
             from pypdf import PdfReader
             reader = PdfReader(file_path)
             content = '\n'.join([pt.extract_text() for pt in reader.pages])
-        elif "binary" in file_type:
-            content = content_raw.decode('utf-8', errors='replace')
+        elif file_type and "binary" in file_type:
+            if isinstance(content_raw, bytes):
+                content = content_raw.decode('utf-8', errors='replace')
+            else:
+                content = str(content_raw)
         else:
             content = content_raw
         return content
     
-    def get_file_info(self, file_path: str) -> str:
+    def get_file_info(self, file_path: str) -> dict:
         """
         Gets information about a file, including its name, path, type, content, and permissions.
         Args:
             file_path (str): The path to the file
         Returns:
-            str: A dictionary containing the file information
+            dict: A dictionary containing the file information
         """
         try:
             safe_path = self.resolve_path(file_path)
@@ -89,7 +97,7 @@ class FileFinder(Tools):
         }
         return result
     
-    def recursive_search(self, directory_path: str, filename: str) -> str:
+    def recursive_search(self, directory_path: str, filename: str) -> str | None:
         """
         Recursively searches for files in a directory and its subdirectories.
         Args:
@@ -114,6 +122,16 @@ class FileFinder(Tools):
                     file_path = os.path.join(root, f)
                     return file_path
         return None
+
+    def find_file(self, filename: str) -> str | None:
+        """Find a file that the model names in a file_finder block."""
+        try:
+            exact_path = self.resolve_path(filename)
+        except (PermissionError, ValueError):
+            exact_path = None
+        if exact_path and os.path.isfile(exact_path):
+            return exact_path
+        return self.recursive_search(self.work_dir, filename)
         
 
     def execute(self, blocks: list, safety:bool = False) -> str:
@@ -132,14 +150,14 @@ class FileFinder(Tools):
             filename = self.get_parameter_value(block, "name")
             action = self.get_parameter_value(block, "action")
             if filename is None:
-                output = "Error: No filename provided\n"
-                return output
+                return ("Error: No filename provided: the block needs a name= line. Use:\n"
+                        "```file_finder\naction=read\nname=<file name or workspace path>\n```")
             if action is None:
                 action = "info"
-            print("File finder: recursive search started...")
-            file_path = self.recursive_search(self.work_dir, filename)
+            print("File finder: search started...")
+            file_path = self.find_file(filename)
             if file_path is None:
-                output = f"File: {filename} - not found\n"
+                output += f"File: {filename} - not found\n"
                 continue
             result = self.get_file_info(file_path)
             if "error" in result:

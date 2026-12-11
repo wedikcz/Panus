@@ -88,6 +88,9 @@ Update the `.env` file with your own values as needed:
 - **OLLAMA_PORT**: Port number for the Ollama service.
 - **LM_STUDIO_PORT**: Port number for the LM Studio service.
 - **CUSTOM_ADDITIONAL_LLM_PORT**: Port for any additional custom LLM service.
+- **AGENTICSEEK_API_TOKEN** (optional): Token the web UI must send to the backend API. If unset, the backend generates one on first start and reuses it.
+- **AGENTICSEEK_ALLOWED_HOSTS** (optional): Comma-separated extra hostnames/IPs the backend answers to (default: `localhost`, `127.0.0.1` only). Needed only when you reach the backend via a LAN IP or hostname, together with `REACT_APP_BACKEND_URL` (e.g. `192.168.1.100`).
+- **AGENTICSEEK_EXEC_UID** (Docker): Agent commands run as this unprivileged uid. `start_services.sh` sets it to the owner of `WORK_DIR`. Linux users upgrading from an older version may need to run `sudo chown -R $(id -u) "$WORK_DIR"` once.
 
 **API Key are totally optional for user who choose to run LLM locally. Which is the primary purpose of this project. Leave empty if you have sufficient hardware**
 
@@ -167,6 +170,8 @@ languages = en zh # The list of languages, Text to speech will default to the fi
 [BROWSER]
 headless_browser = True # leave unchanged unless using CLI on host.
 stealth_mode = True # Use undetected selenium to reduce browser detection
+import_user_profile = False # True: copy your own browser's logins into the agent browser (quit that browser first)
+import_profile_name = Default # which of your browser's profile folders to import
 ```
 
 **Warning**:
@@ -177,6 +182,7 @@ Do not copy and paste the example configuration directly, as comments will cause
 - Do *NOT* set provider_name to `openai` if using LM-studio for running LLMs. Set it to `lm-studio`.
 
 - Some provider (eg: lm-studio) require you to have `http://` in front of the IP. For example `http://127.0.0.1:1234`
+- The openai provider is the opposite of lm-studio: with is_local = True it prefixes `http://` itself and needs the `/v1` suffix, e.g. `127.0.0.1:1234/v1` (no `http://`).
 
 **List of local providers**
 
@@ -184,7 +190,7 @@ Do not copy and paste the example configuration directly, as comments will cause
 |-----------|--------|-----------------------------------------------------------|
 | ollama    | Yes    | Run LLMs locally with ease using ollama as a LLM provider |
 | lm-studio  | Yes    | Run LLM locally with LM studio (set `provider_name` to `lm-studio`)|
-| openai    | Yes     |  Use openai compatible API (eg: llama.cpp server)  |
+| openai    | Yes     |  Use any OpenAI-compatible API (llama.cpp, Strata, Colibri...); with is_local = True the address must end with /v1  |
 
 Next step: [Start services and run AgenticSeek](#Start-services-and-Run)
 
@@ -248,6 +254,7 @@ provider_server_address = # Typically ignored or can be left blank when is_local
 | Hugging Face | `huggingface`   | No     | Use models from Hugging Face Inference API.       | [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) |
 | TogetherAI   | `togetherAI`    | No     | Use various open-source models via TogetherAI API.| [api.together.ai/settings/api-keys](https://api.together.ai/settings/api-keys) |
 | OpenRouter   | `openrouter`    | No     | Use OpenRouter Models| [https://openrouter.ai/](https://openrouter.ai/) |
+| TrustedRouter| `trustedrouter` | No     | Use TrustedRouter Models| [https://trustedrouter.com/](https://trustedrouter.com/) |
 | MiniMax      | `minimax`       | No     | Use MiniMax models (e.g., MiniMax-M3, MiniMax-M2.7).| [platform.minimax.io](https://platform.minimax.io/user-center/basic-information) |
 
 *Note:*
@@ -283,6 +290,8 @@ start start_services.cmd full # Window
 **Warning:** This step will download and load all Docker images, which may take up to 30 minutes. After starting the services, please wait until the backend service is fully running (you should see **backend: "GET /health HTTP/1.1" 200 OK** in the log) before sending any messages. The backend services might take 5 minute to start on first run.
 
 Go to `http://localhost:3000/` and you should see the web interface.
+
+On first open, the web interface asks for an **API token**. Get it with `docker compose logs backend | grep "API token"` or `docker exec backend cat /opt/agent-runtime/api_token` (or set your own with `AGENTICSEEK_API_TOKEN` in `.env`). Paste it once; the browser remembers it.
 
 *Troubleshooting service start:* If these scripts fail, ensure Docker Engine is running and Docker Compose (V2, `docker compose`) is correctly installed. Check the output in the terminal for error messages. See [FAQ: Help! I get an error when running AgenticSeek or its scripts.](#faq-troubleshooting)
 
@@ -323,6 +332,8 @@ Use the CLI: `uv run cli.py`
 ## Usage
 
 Make sure the services are up and running with `./start_services.sh full` and go to `localhost:3000` for web interface.
+
+To give the agent your own files in the web interface, click the paperclip next to the send button and pick one or more files. When you send the message, the files are saved in `WORK_DIR/.user_uploads/` (an existing file is never replaced: a second `report.pdf` becomes `report (1).pdf`; `<`, `>` and `,` in names become `_`), and their paths are added to your message, for example `review this document <files>.user_uploads/report.pdf</files>`. The limit is 50 MB per file.
 
 You can also use speech to text by setting `listen = True` in the config. Only for CLI mode.
 
@@ -414,6 +425,46 @@ provider_model = your-model
 provider_server_address = http://x.x.x.x:8080
 ```
 
+**Strata**
+
+[Strata](https://github.com/Niko1221/Strata) serves Qwen and DeepSeek-family models with an OpenAI-compatible API. With the Strata Terminal:
+
+```sh
+strata launch --family qwen --model q2_0 --yes --no-tui
+```
+
+or from a source checkout:
+
+```sh
+python -m serve.server --engine strata --config <config.json> --port 1234
+```
+
+The name to put in `provider_model` is whatever the server reports (for a JSON config, its `model_name` field), so check first:
+
+```sh
+curl http://127.0.0.1:1234/v1/models
+```
+
+```ini
+[MAIN]
+is_local = True
+provider_name = openai
+provider_model = qwen3.8-flash-next-uncensored-iq4_xs
+provider_server_address = 127.0.0.1:1234/v1
+```
+
+(`provider_name = lm-studio` works too, with `http://127.0.0.1:1234` and no `/v1`.) Reasoning models fill `content` only after their thinking turn: if replies come back empty, give the model more output room or pick a non-reasoning model.
+
+**Colibri**
+
+[Colibri](https://github.com/JustVugg/colibri) is a pure-C engine with the same OpenAI-compatible API:
+
+```sh
+COLI_MODEL=/path/to/glm52_i4 coli serve --host 127.0.0.1 --port 8000 --model-id glm-5.2-colibri
+```
+
+`provider_model` is the `--model-id` you chose; the address rule is the same as for Strata (`127.0.0.1:8000/v1` for the openai provider). If you start it with `COLI_API_KEY`, set the same key as `OPENAI_API_KEY` in your `.env`.
+
 **Legacy: custom AgenticSeek LLM server (deprecated)**
 
 Earlier versions shipped a custom Flask-based wrapper in `llm_server/`, used with `provider_name = server`. It is deprecated: it handles one request at a time, does not stream, offers no authentication, and the standard servers above do everything it did. It remains in the repository only for existing setups and may be removed in a future release.
@@ -498,6 +549,18 @@ stealth_mode = False
     *   `stealth_mode`: `True` to enable measures to make browser automation harder to detect. May require manual installation of browser extensions like anticaptcha.
 
 
+    *   **`import_user_profile`**: `True` to copy the login sessions (cookies, localStorage, IndexedDB) of your own browser into the agent browser at the next start, so the agent is logged in where you are. That browser must be fully quit during the import, and the agent must run the same browser binary. If your daily browser is not Google Chrome, point both `CHROME_EXECUTABLE_PATH` and `CHROME_USER_DATA_DIR` at it (for Brave: `CHROME_EXECUTABLE_PATH="/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"`, `CHROME_USER_DATA_DIR="$HOME/Library/Application Support/BraveSoftware/Brave-Browser"`). Default `False`: this hands the agent your authenticated sessions (mail, bank). `.browser_profile/` is gitignored; treat it as a secret.
+    *   **`import_profile_name`**: which of your browser's profile folders to import when you have more than one (`chrome://version` shows the folder name). Default `Default`.
+
+**Session import notes**:
+
+- Host only: the import needs your real browser data, so it works in CLI mode or `api.py` on the host. Keep `import_user_profile = False` when you run agenticSeek with Docker (`./start_services.sh full`).
+- The import runs once per profile; the marker `.browser_profile/session_import.json` blocks repeats, and changing `import_profile_name` starts a new import at the next start. To redo it by hand: `uv run python -m sources.browser_session_import "<profile-name>"` (export the two `CHROME_*` variables in the shell first; this command does not read `config.ini`).
+- After a fresh import, start once with `headless_browser = False`: macOS keychain consent and "new device" checks need a visible window.
+- Your previous agent profile is kept at `.browser_profile/chrome_data.bak-<date>`; backups are never deleted automatically.
+- The copy includes saved passwords (`Login Data`), autofill data (`Web Data`) and cookies, so the agent can act as you on those sites. With `is_local = False`, page content it reads is also sent to your cloud model provider.
+- Passkeys never transfer; a few strict sites (some banks) may ask for one re-login inside the agent browser. Sessions your own browser can no longer decrypt do not transfer either.
+
 This section summarizes the supported LLM provider types. Configure them in `config.ini`.
 
 **Local Providers (Run on Your Own Hardware):**
@@ -520,6 +583,15 @@ This section summarizes the supported LLM provider types. Configure them in `con
 | `togetherAI`                  | `False`    | Use TogetherAI's API for various open models.    | [Setup to run with an API](#setup-to-run-with-an-api) |
 
 ---
+## Security model
+
+- The backend API requires a token (`AGENTICSEEK_API_TOKEN`, auto-generated if unset). Only `/health` is public.
+- The backend only answers to `localhost`/`127.0.0.1` unless you add hosts in `AGENTICSEEK_ALLOWED_HOSTS`.
+- In Docker, code the agent runs executes as an unprivileged user, and API keys/tokens/secrets are removed from its environment. Generated scripts no longer see provider API keys via env; pass a key explicitly if a script needs one.
+- The backend container needs the `NET_ADMIN` capability (set in `docker-compose.yml`) to block agent code from loopback; without it the entrypoint prints a WARNING and agent code could reach chromedriver/Chrome DevTools.
+- That code can still read and write everything in `WORK_DIR` and use the network: only mount folders you are fine exposing.
+- `safe_mode` (on by default) is a best-effort command filter, not a sandbox.
+
 ## Troubleshooting
 
 If you encounter issues, this section provides guidance.
@@ -701,6 +773,18 @@ Exception: Provider lm-studio failed: HTTP request failed: No connection adapter
     *   Ensure the address includes `http://`. LM-Studio typically defaults to `http://127.0.0.1:1234`.
     *   Correct `config.ini`: `provider_server_address = http://127.0.0.1:1234` (or your actual LM-Studio server port).
 
+## Local OpenAI-compatible server: "Not found (404)" or "Model not found"
+
+```
+Not found (404): OpenAI answered 404 at 127.0.0.1:1234 (HTTP 404): not found
+```
+
+*   **Cause:** The request reached the server, but nothing matched the URL path. With `provider_name = openai` and `is_local = True`, `provider_server_address` is passed to the OpenAI client unchanged (with `http://` prefixed for you): an address missing the `/v1` suffix sends requests to `/chat/completions`, a path local servers (llama.cpp, Strata, Colibri...) do not serve. A genuinely unknown model id gives a different panel — "Model not found" — when the server's 404 says so (`model not found`, `does not exist`...).
+*   **Solution:**
+    *   With the `openai` provider: `provider_server_address = 127.0.0.1:1234/v1` — no `http://`, and the `/v1` suffix is required.
+    *   With the `lm-studio` provider: the opposite — `http://127.0.0.1:1234` with the scheme and no `/v1`, because that provider appends `/v1/chat/completions` itself.
+    *   Verify the exact model id: `curl http://127.0.0.1:1234/v1/models` and copy an `id` from the answer verbatim (mind `-` vs `_` and case).
+
 ## SearxNG Base URL Not Provided
 
 ```
@@ -758,20 +842,17 @@ We’re looking for developers to improve AgenticSeek! Check out open issues or 
 
 [Contribution guide](./docs/CONTRIBUTING.md)
 
-
 ## Sponsors:
 
-### SwiftProxy
+### Byteful
 
-<p align="center">
-  <a href="https://www.swiftproxy.net/?ref=Fosowl">
-    <img src="./media/banners/bannerSwiftProxy.png" alt="SwiftProxy Banner" width="800">
-  </a>
-</p>
+<a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=agenticseek_github_sponsorship"><img src="./media/banners/Byteful%20149x47.png" height="30" alt="Byteful"></a>
 
-**Swiftproxy** provides 90M+ clean residential IPs across 220+ locations, supporting HTTP(S)/SOCKS5, IP rotation, Sticky Sessions, and precise location targeting. It helps AI agents and automation tools access websites reliably from different locations, making it suitable for web browsing, data collection, research, and location-based testing.
+<a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=agenticseek_github_sponsorship"><img src="./media/banners/agenticSeek_Byteful_Wide.png" alt="Byteful: proud sponsor of agenticSeek. Use code AGENTICSEEK10 for 10% off."></a>
 
-*Free testing is available, with 10% off using code **PROXY90**.*
+Byteful supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code `AGENTICSEEK10`: 10% off residential proxies.
+
+See the [Byteful proxy guide](./docs/BYTEFUL_PROXIES.md) to learn how to route AgenticSeek's web searches and browser through Byteful proxies.
 
 ### SerpAPI
 
@@ -783,10 +864,16 @@ See [Contributing.md](./docs/CONTRIBUTING.md) to learn how to integrate custom t
 
 ## Maintainers:
 
+ **Core (Agents, Tools, Systems, Searxng, Backend)**
  > [Fosowl](https://github.com/Fosowl) | Paris Time
+
+ **Frontend**
+ > [Tanvir Ahamed](https://github.com/nettanvirdev) For frontend design. 
 
 ## Special Thanks:
 
  > [tcsenpai](https://github.com/tcsenpai) and [plitc](https://github.com/plitc) For helping with backend dockerization
+
+ > [Tanvir Ahamed](https://github.com/nettanvirdev) For frontend design. 
 
 [![Star History Chart](https://api.star-history.com/svg?repos=Fosowl/agenticSeek&type=Date)](https://www.star-history.com/#Fosowl/agenticSeek&Date)

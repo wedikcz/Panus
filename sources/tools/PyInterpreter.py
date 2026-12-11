@@ -8,6 +8,7 @@ if __name__ == "__main__": # if running as a script for individual testing
     sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from sources.tools.tools import Tools
+from sources.tools.sandbox import subprocess_isolation
 
 class PyInterpreter(Tools):
     """
@@ -62,7 +63,8 @@ class PyInterpreter(Tools):
                 cwd=self.work_dir,
                 capture_output=True,
                 text=True,
-                timeout=timeout
+                timeout=timeout,
+                **subprocess_isolation(self.work_dir)
             )
         except subprocess.TimeoutExpired:
             self.logger.error(f"Code execution timed out after {timeout} seconds.")
@@ -132,6 +134,7 @@ if __name__ == "__main__":
 ```
 """
     py = PyInterpreter()
-    codes, save_path = py.load_exec_block(text)
-    py.save_block(codes, save_path)
+    codes, save_groups = py.load_exec_block_groups(text)
+    for save_path, blocks in save_groups.items():
+        py.save_block(blocks, save_path)
     print(py.execute(codes))

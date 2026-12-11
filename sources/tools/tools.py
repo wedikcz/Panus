@@ -27,6 +27,7 @@ if __name__ == "__main__": # if running as a script for individual testing
 
 from sources.logger import Logger
 from sources.workspace import ensure_work_dir, get_work_dir, resolve_workspace_path
+from sources.tools.sandbox import hand_over_path
 
 class Tools():
     """
@@ -42,7 +43,7 @@ class Tools():
         self.config = configparser.ConfigParser()
         self.work_dir = self.create_work_dir()
         self.executable_blocks_found = False
-        self.safe_mode = self.config.getboolean('MAIN', 'safe_mode', fallback=False)
+        self.safe_mode = self.config.getboolean('MAIN', 'safe_mode', fallback=True)
         self.allow_language_exec_bash = False
     
     def get_work_dir(self):
@@ -117,26 +118,45 @@ class Tools():
         else:
             directory = self.work_dir
         file_path = self.resolve_path(os.path.join(directory, save_path_file))
-        if not os.path.exists(directory):
+        self._make_agent_dirs(directory)
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(blocks))
+        hand_over_path(file_path)
+
+    def _make_agent_dirs(self, directory: str) -> None:
+        """Create a workspace directory that agent code can write to.
+
+        save_block calls this before it writes a code block into the workspace.
+        It creates missing directories and gives only the new ones to the
+        unprivileged agent uid (no-op without a privilege drop).
+
+        Args:
+            directory (str): Resolved absolute directory inside the workspace.
+        """
+        missing = []
+        path = directory
+        while not os.path.exists(path):
+            missing.append(path)
+            path = os.path.dirname(path)
+        if missing:
             self.logger.info(f"Creating directory {directory}")
             os.makedirs(directory)
-        for block in blocks:
-            with open(file_path, 'w') as f:
-                f.write(block)
+        for created in missing:
+            hand_over_path(created)
     
-    def get_parameter_value(self, block: str, parameter_name: str) -> str:
+    def get_parameter_value(self, block: str, parameter_name: str) -> str | None:
         """
         Get a parameter name.
         Args:
             block (str): The block of text to search for the parameter
             parameter_name (str): The name of the parameter to retrieve
         Returns:
-            str: The value of the parameter
+            str | None: The value of the parameter, or None when absent
         """
         for param_line in block.split('\n'):
-            if parameter_name in param_line:
-                param_value = param_line.split('=')[1].strip()
-                return param_value
+            name, separator, value = param_line.partition('=')
+            if separator and name.strip() == parameter_name:
+                return value.strip()
         return None
     
     def found_executable_blocks(self):
@@ -158,15 +178,28 @@ class Tools():
                 - List of extracted and processed code blocks
                 - The path the code blocks was saved to
         """
+        code_blocks, save_path, _ = self._parse_exec_blocks(llm_text)
+        return code_blocks, save_path
+
+    def load_exec_block_groups(self, llm_text: str):
+        """Return executable blocks and the blocks to save at each named path."""
+        code_blocks, save_path, save_groups = self._parse_exec_blocks(llm_text)
+        if len(save_groups) == 1:
+            # One named destination still collects all fragments in the response.
+            save_groups[save_path] = code_blocks
+        return code_blocks, save_groups
+
+    def _parse_exec_blocks(self, llm_text: str):
         assert self.tag != "undefined", "Tag not defined"
         start_tag = f'```{self.tag}' 
         end_tag = '```'
         code_blocks = []
         start_index = 0
         save_path = None
+        save_groups = {}
 
         if start_tag not in llm_text:
-            return None, None
+            return None, None, save_groups
 
         while True:
             start_pos = llm_text.find(start_tag, start_index)
@@ -195,9 +228,11 @@ class Tools():
                 content = content[content.find('\n')+1:]
             self.executable_blocks_found = True
             code_blocks.append(content)
+            if save_path is not None:
+                save_groups.setdefault(save_path, []).append(content)
             start_index = end_pos + len(end_tag)
         self.logger.info(f"Found {len(code_blocks)} blocks to execute")
-        return code_blocks, save_path
+        return code_blocks, save_path, save_groups
     
 if __name__ == "__main__":
     tool = Tools()
